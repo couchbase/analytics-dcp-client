@@ -67,6 +67,7 @@ public class SessionState {
     private long pendingItemCount = 0;
     private long itemCount = -1;
     private final Semaphore itemCountSemaphore = new Semaphore(0);
+    private volatile SeqnoSampleListener seqnoSampleListener;
 
     public SessionState(CouchbaseBucketConfig config) {
         this.config = config;
@@ -225,7 +226,42 @@ public class SessionState {
     }
 
     public void handleSeqnoResponse(int cid, ByteBuf content) {
+        handleSeqnoResponse(cid, -1, content);
+    }
+
+    /**
+     * @param sentNanos {@link System#nanoTime()} when the request was sent, or -1 if it is not known (the request
+     *        went out on an earlier connection), in which case the {@link SeqnoSampleListener} is not told
+     */
+    public void handleSeqnoResponse(int cid, long sentNanos, ByteBuf content) {
         ensureCollectionState(cid).handleSeqnoResponse(content);
+        SeqnoSampleListener listener = seqnoSampleListener;
+        if (listener != null && sentNanos != -1) {
+            notifySeqnoSample(listener, cid, sentNanos, content);
+        }
+    }
+
+    private static void notifySeqnoSample(SeqnoSampleListener listener, int cid, long sentNanos, ByteBuf content) {
+        int count = content.readableBytes() / (Short.BYTES + Long.BYTES);
+        short[] vbids = new short[count];
+        long[] seqnos = new long[count];
+        for (int i = 0, offset = 0; i < count; i++, offset += Short.BYTES + Long.BYTES) {
+            vbids[i] = content.getShort(offset);
+            seqnos[i] = content.getLong(offset + Short.BYTES);
+        }
+        try {
+            listener.onSeqnos(cid, sentNanos, vbids, seqnos);
+        } catch (Exception e) {
+            // a listener is an observer: its failure must not fail the response for the request's own waiter
+            LOGGER.warn("seqno sample listener failed for cid {}", CollectionsUtil.displayCid(cid), e);
+        }
+    }
+
+    /**
+     * Sets the listener told of every successful seqno response from here on, or clears it with {@code null}.
+     */
+    public void setSeqnoSampleListener(SeqnoSampleListener listener) {
+        this.seqnoSampleListener = listener;
     }
 
     public void seqnoRequestFailed(int cid, Throwable th) {

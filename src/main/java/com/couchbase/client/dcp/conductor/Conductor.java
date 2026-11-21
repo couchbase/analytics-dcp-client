@@ -15,8 +15,11 @@ import static com.couchbase.client.dcp.message.MessageUtil.GET_SEQNOS_GLOBAL_COL
 import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -240,6 +243,42 @@ public class Conductor {
                 channel.requestSeqnos(cids);
             }
         }
+    }
+
+    /**
+     * Requests seqnos for {@code cids} from only the KV nodes active for some of {@code vbids}, without preparing them
+     * to be waited for: the responses are of interest to a {@link com.couchbase.client.dcp.state.SeqnoSampleListener}
+     * only. A vbucket with no active node, or whose node is not connected, is skipped rather than failed, so that a
+     * sample never fails a {@link #waitForSeqnos} that some other caller is in.
+     *
+     * @return the vbuckets of {@code vbids} no request went out for, so that a caller holding other connections to the
+     *         same bucket can ask through one of them instead
+     */
+    public short[] sampleSeqnos(short[] vbids, int... cids) {
+        Set<DcpChannel> targets = Collections.newSetFromMap(new IdentityHashMap<>());
+        short[] skipped = new short[vbids.length];
+        int numSkipped = 0;
+        synchronized (channels) {
+            for (short vbid : vbids) {
+                DcpChannel channel;
+                try {
+                    channel = masterChannelByPartition(vbid);
+                } catch (CouchbaseException e) {
+                    LOGGER.debug("not sampling vbucket {}: {}", vbid, e.getMessage());
+                    skipped[numSkipped++] = vbid;
+                    continue;
+                }
+                if (channel != null && channel.getState() == State.CONNECTED) {
+                    targets.add(channel);
+                } else {
+                    skipped[numSkipped++] = vbid;
+                }
+            }
+            for (DcpChannel channel : targets) {
+                channel.requestSeqnos(cids);
+            }
+        }
+        return Arrays.copyOf(skipped, numSkipped);
     }
 
     public void requestBucketSeqnos() {

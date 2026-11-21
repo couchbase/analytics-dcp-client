@@ -65,9 +65,12 @@ import com.couchbase.client.dcp.util.ShortSortedBitSet;
 
 import it.unimi.dsi.fastutil.ints.Int2BooleanMap;
 import it.unimi.dsi.fastutil.ints.Int2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import it.unimi.dsi.fastutil.ints.IntSets;
+import it.unimi.dsi.fastutil.longs.LongArrayFIFOQueue;
 
 /**
  * Logical representation of a DCP cluster connection.
@@ -90,6 +93,11 @@ public class DcpChannel {
     private final DcpChannelCloseListener closeListener;
     private final long deadConnectionDetectionIntervalNanos;
     private Int2BooleanMap seqnosFetched = new Int2BooleanOpenHashMap();
+    /**
+     * Send times of the seqno requests on the current connection still awaiting a response, per cid. A connection
+     * answers in request order, so the head of a cid's queue is the request its next response answers.
+     */
+    private final Int2ObjectMap<LongArrayFIFOQueue> seqnoRequestNanos = new Int2ObjectOpenHashMap<>();
     private volatile long lastActivityNanoTime = System.currentTimeMillis();
     private boolean channelDroppedReported = false;
     private final boolean collectionCapable;
@@ -171,6 +179,10 @@ public class DcpChannel {
 
                 LOGGER.debug("Connection to {} established", inetAddress);
                 channel = connectFuture.channel();
+                synchronized (seqnoRequestNanos) {
+                    // requests on the old connection will never be answered
+                    seqnoRequestNanos.clear();
+                }
                 setState(State.CONNECTED);
                 break;
             } catch (InterruptedException e) {
@@ -614,6 +626,9 @@ public class DcpChannel {
                 ByteBuf buffer = Unpooled.buffer();
                 DcpGetPartitionSeqnosRequest.init(buffer);
                 DcpGetPartitionSeqnosRequest.vbucketStateAndCid(buffer, VbucketState.ACTIVE, cid, collectionCapable);
+                synchronized (seqnoRequestNanos) {
+                    seqnoRequestNanos.computeIfAbsent(cid, c -> new LongArrayFIFOQueue()).enqueue(System.nanoTime());
+                }
                 channel.writeAndFlush(buffer);
             }
         }
@@ -724,6 +739,20 @@ public class DcpChannel {
 
     public boolean[] getFailoverLogRequests() {
         return failoverLogRequests;
+    }
+
+    /**
+     * Takes the send time of the oldest unanswered seqno request for {@code cid} on this connection, which the response
+     * now being handled answers.
+     *
+     * @return its {@link System#nanoTime()}, or -1 if there is none (a response to a request from an earlier
+     *         connection)
+     */
+    public long pollSeqnoRequestNanos(int cid) {
+        synchronized (seqnoRequestNanos) {
+            LongArrayFIFOQueue queue = seqnoRequestNanos.get(cid);
+            return queue == null || queue.isEmpty() ? -1 : queue.dequeueLong();
+        }
     }
 
     public synchronized void seqnosFetched(int cid) {

@@ -168,6 +168,18 @@ public class Client {
     }
 
     /**
+     * Requests the current sequence numbers for the specified cid(s) from only the KV nodes active for some of
+     * {@code vbids}, for a {@link com.couchbase.client.dcp.state.SeqnoSampleListener} set on the
+     * {@link #sessionState()}. Nothing is prepared for {@link #waitForSeqNos}, and nodes that are not connected are
+     * skipped.
+     *
+     * @return the vbuckets of {@code vbids} whose active node was not asked: it is unknown, or not connected
+     */
+    public short[] sampleSeqNos(short[] vbids, int... cids) {
+        return conductor.sampleSeqnos(vbids, cids);
+    }
+
+    /**
      * Waits for requested current sequence numbers from all partitions for the specified cid(s) to arrive
      *
      * @throws Throwable exception which occurred while awaiting for sequence numbers

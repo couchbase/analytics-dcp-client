@@ -205,8 +205,9 @@ public class DcpChannelControlMessageHandler implements ControlEventHandler {
         int cid = DcpGetPartitionSeqnosResponse.getCid(buf);
 
         final SessionState sessionState = channel.getSessionState();
+        long sentNanos = channel.pollSeqnoRequestNanos(cid);
         if (status == MemcachedStatus.SUCCESS) {
-            sessionState.handleSeqnoResponse(cid, MessageUtil.getContent(buf));
+            sessionState.handleSeqnoResponse(cid, sentNanos, MessageUtil.getContent(buf));
         } else {
             sessionState.seqnoRequestFailed(cid,
                     new CouchbaseException(MemcachedStatus.toString(status) + " for cid " + displayCid(cid)));
