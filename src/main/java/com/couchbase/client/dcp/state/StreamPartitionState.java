@@ -68,6 +68,13 @@ public class StreamPartitionState {
     private volatile long osoMaxSeqno = 0;
 
     /**
+     * The CAS of the last mutation or deletion received on this vbucket, or 0 if none has been. KV's CAS is a hybrid
+     * logical clock (wall-clock nanoseconds, low 16 bits masked), so this says no earlier than when the next mutation
+     * still to come was written. Not monotonic within an out-of-order snapshot.
+     */
+    private volatile long lastCas;
+
+    /**
      * Whether a stream request from seqno 0 on this vbucket must be sent every deletion, rather than letting the
      * producer skip them in its initial backfill: the consumer already holds documents from this vbucket which the
      * seqno does not account for, ingested from an out-of-order snapshot which never completed, so a skipped deletion
@@ -430,6 +437,20 @@ public class StreamPartitionState {
         setSnapshotStartSeqno(osoMaxSeqno);
         setSnapshotEndSeqno(osoMaxSeqno);
         return noop ? INVALID_SEQNO : osoMaxSeqno;
+    }
+
+    /**
+     * Records the CAS of a mutation or deletion received on this vbucket.
+     */
+    public void setLastCas(long cas) {
+        this.lastCas = cas;
+    }
+
+    /**
+     * @return the CAS of the last mutation or deletion received on this vbucket, or 0 if none has been
+     */
+    public long getLastCas() {
+        return lastCas;
     }
 
     public boolean isOsoSnapshot() {
